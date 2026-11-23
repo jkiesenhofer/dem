@@ -33,7 +33,7 @@ regions
     sphereToCell
     {
         centre (0.00 0.00 0.00);
-        radius 0.001; // Adjust this radius value as needed
+        radius 0.0015; // Adjust this radius value as needed
         fieldValues
         (
             volScalarFieldValue alpha.water 0
