@@ -53,15 +53,14 @@ INTERFACE_ONLY = True          # True: only the phase surface (field = level) in
                                # no faces on the domain boundary; False (or --closed): closed bodies
 FLUID_PHASES = [               # drawn from --fluid; remove a line to leave that phase out
     # field          level  colour     opacity  legend colour (readable on white)
-    ("alpha.water",  0.5,  "#8cc4ff",  0.35,   "#2b6cb0"),
+    ("alpha.water",  0.5,  "#4a94ec",  0.35,   "#2b6cb0"),
     ("alpha.air",    0.5,  "#ffffff",  0.25,   "#5b6770"),
     ("alpha.solid",  0.5,  "#ff8c1a",  0.60,   "#b35400"),   # skipped if the file has none
 ]
 
 METALLIC = 1.0                 # glass parts: 1 = mirror-like reflections
 ROUGHNESS = 0.03
-LIGHT_STRENGTH = 6.0           # studio soft boxes, times brighter than white
-STRIP_SPACING = 0.08
+LIGHT_STRENGTH = 1.35          # brightness of the diffuse light dome
 BACKGROUND = "white"
 IMAGE_SIZE = (1200, 1500)
 ELEVATION = 20                 # camera height above the horizontal, degrees
@@ -69,49 +68,28 @@ AZIMUTH = 35                   # camera turn around the vertical axis, degrees
 # ---------------------------------------------------------------------------
 
 
-def studio_environment(n=512):
-    """HDR cube map of a simple photo studio (+Y up), used only for reflections.
-    The wall behind the camera (VTK's -Z face) is a mid-toned gradient with thin
-    diagonal light strips, so flat glass faces show glossy streaks on white."""
+def studio_environment(n=128):
+    """HDR cube map of a diffuse light dome (+Y up): brightness changes only smoothly
+    with height, so there are no lamps, streaks or cube edges to see in reflections."""
     yy, xx = np.meshgrid(np.linspace(1, -1, n), np.linspace(-1, 1, n), indexing="ij")
-    sky = np.array([0.78, 0.85, 0.95])
-    horizon = np.array([0.93, 0.93, 0.95])
-    floor = np.array([0.36, 0.36, 0.38])
+    length = np.sqrt(xx ** 2 + yy ** 2 + 1)
+    zenith = np.array([1.0, 1.0, 1.0])
+    ground = np.array([0.16, 0.16, 0.17])
 
-    def linear(display_rgb):
-        return np.power(display_rgb, 2.2)
+    def dome(height):              # height: -1 = straight down, 1 = straight up
+        t = ((height + 1) / 2)[..., None]
+        t = t * t * (3 - 2 * t)
+        return (ground + (zenith - ground) * t) * LIGHT_STRENGTH
 
-    def wall():
-        t = yy[..., None]
-        upper = horizon + (sky - horizon) * t
-        lower = horizon + (floor - horizon) * np.clip(-t * 4, 0, 1)
-        return linear(np.where(t >= 0, upper, lower))
-
-    def soft_box(img, x0, x1, y0, y1, rgb=(1.0, 1.0, 1.0), edge=0.05):
-        fx = np.clip(np.minimum(xx - x0, x1 - xx) / edge, 0, 1)
-        fy = np.clip(np.minimum(yy - y0, y1 - yy) / edge, 0, 1)
-        m = (fx * fy)[..., None]
-        return img * (1 - m) + m * np.array(rgb) * LIGHT_STRENGTH
-
-    px = soft_box(wall(), -0.7, 0.2, 0.15, 0.75)
-    nx = soft_box(wall(), 0.25, 0.5, 0.0, 0.85, rgb=(1.0, 0.95, 0.85))
-    py = soft_box(linear(np.broadcast_to(sky, (n, n, 3))), -0.45, 0.45, -0.45, 0.45)
-    checks = ((np.floor((xx + 1) * 8) + np.floor((yy + 1) * 8)) % 2)[..., None]
-    ny = linear(floor * (0.75 + 0.5 * checks))
-    pz = soft_box(wall() * 0.7, -0.6, -0.35, 0.3, 0.55)
-    backdrop = 0.05 + 0.40 * (yy + 1) / 2
-    nz = np.repeat(backdrop[..., None], 3, axis=2) * np.array([0.92, 0.96, 1.0])
-    diag = (xx + yy) / np.sqrt(2)
-    dist = np.abs(((diag + STRIP_SPACING / 2) % STRIP_SPACING) - STRIP_SPACING / 2)
-    strips = np.clip(1 - dist / 0.012, 0, 1)[..., None]
-    nz = nz * (1 - strips) + strips * 3.0
+    side = dome(yy / length)
+    top, bottom = dome(1 / length), dome(-1 / length)
 
     image_class = getattr(pv, "ImageData", None) or pv.UniformGrid   # name before PyVista 0.43
     tex = pv.Texture()
     tex.MipmapOn()
     tex.InterpolateOn()
     tex.CubeMapOn()
-    for i, img in enumerate((px, nx, py, ny, pz, nz)):
+    for i, img in enumerate((side, side, top, bottom, side, side)):
         face = image_class(dimensions=(n, n, 1))
         face.point_data["rgb"] = img.reshape(-1, 3).astype(np.float32)
         face.point_data.active_scalars_name = "rgb"
@@ -186,7 +164,8 @@ def glass(pl, mesh, color, opacity):
 
 
 def build(scene, env, off_screen):
-    pl = pv.Plotter(off_screen=off_screen, window_size=IMAGE_SIZE)
+    pl = pv.Plotter(off_screen=off_screen, window_size=IMAGE_SIZE,
+                    lighting="none")         # no lamps: only the diffuse dome lights the scene
     try:
         pl.set_environment_texture(env, is_srgb=False, show_background=False)
     except TypeError:
@@ -231,7 +210,7 @@ def build(scene, env, off_screen):
         pl.add_text(scene["title"], position="lower_left", font_size=12, color="#333333")
 
     pl.enable_depth_peeling(number_of_peels=8)
-    pl.enable_anti_aliasing("fxaa")              # ("ssaa" dims the bright reflections)
+    pl.enable_anti_aliasing("fxaa")            
 
     el, az = np.radians(ELEVATION), np.radians(AZIMUTH)
     pl.camera.focal_point = (0.0, 0.0, 0.0)
